@@ -27,6 +27,25 @@ enum PollResult {
     Retry,
 }
 
+#[derive(Deserialize)]
+pub struct GetMempoolEntryResultFees {
+    /// Transaction fee in BTC
+    #[serde(with = "bitcoin::amount::serde::as_btc")]
+    pub base: Amount,
+}
+
+#[derive(Deserialize)]
+pub struct GetMempoolEntryResult {
+    /// Virtual transaction size as defined in BIP 141. This is different from actual serialized
+    /// size for witness transactions as witness data is discounted.
+    #[serde(alias = "size")]
+    pub vsize: u64,
+    /// Fee information
+    pub fees: GetMempoolEntryResultFees,
+    /// Unconfirmed transactions used as inputs for this transaction
+    pub depends: Vec<bitcoin::Txid>,
+}
+
 fn rpc_poll(client: &mut Client, skip_block_download_wait: bool) -> PollResult {
     match client.get_blockchain_info() {
         Ok(info) => {
@@ -241,11 +260,11 @@ impl Daemon {
     pub(crate) fn get_mempool_entries(
         &self,
         txids: &[Txid],
-    ) -> Result<Vec<Option<json::GetMempoolEntryResult>>> {
+    ) -> Result<Vec<Option<GetMempoolEntryResult>>> {
         let results = batch_request(self.rpc.get_jsonrpc_client(), "getmempoolentry", txids)?;
         Ok(results
             .into_iter()
-            .map(|r| match r?.result::<json::GetMempoolEntryResult>() {
+            .map(|r| match r?.result::<GetMempoolEntryResult>() {
                 Ok(entry) => Some(entry),
                 Err(err) => {
                     debug!("failed to get mempool entry: {}", err); // probably due to RBF
@@ -340,5 +359,82 @@ where
             Ok(values)
         }
         Err(err) => bail!("batch {} request failed: {}", name, err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GetMempoolEntryResult;
+    use bitcoin::{Amount, Txid};
+    use std::str::FromStr;
+
+    // Bitcoin Core v31.3
+    const MEMPOOLENTRY_V31: &str = r#"{
+        "vsize": 110,
+        "weight": 438,
+        "time": 1796856781,
+        "height": 979477,
+        "descendantcount": 1,
+        "descendantsize": 110,
+        "ancestorcount": 1,
+        "ancestorsize": 110,
+        "wtxid": "047ca8f573a6aeae548936bf9595164f31c501d1d4399bbd6fa812a3d21d53d5",
+        "chunkweight": 438,
+        "fees": {
+          "base": 0.00001500,
+          "modified": 0.00001500,
+          "ancestor": 0.00001500,
+          "descendant": 0.00001500,
+          "chunk": 0.00001500
+        },
+        "depends": [
+            "288f733b35625e70b3717fab86ee1ad4c5df5fe5895ab1b52d06aa40003a1dfa"
+        ],
+        "spentby": [
+        ],
+        "bip125-replaceable": false,
+        "unbroadcast": false
+    }"#;
+
+    // Bitcoin Core v32.1
+    const MEMPOOLENTRY_V32: &str = r#"{
+        "vsize_adjusted": 110,
+        "vsize": 110,
+        "vsize_bip141": 110,
+        "weight": 438,
+        "time": 1796856783,
+        "height": 979477,
+        "descendantcount": 1,
+        "descendantsize": 110,
+        "ancestorcount": 1,
+        "ancestorsize": 110,
+        "wtxid": "047ca8f573a6aeae548936bf9595164f31c501d1d4399bbd6fa812a3d21d53d5",
+        "chunkweight": 438,
+        "fees": {
+            "base": 0.00001500,
+            "modified": 0.00001500,
+            "ancestor": 0.00001500,
+            "descendant": 0.00001500,
+            "chunk": 0.00001500
+        },
+        "depends": [
+            "288f733b35625e70b3717fab86ee1ad4c5df5fe5895ab1b52d06aa40003a1dfa"
+        ],
+        "spentby": [
+        ],
+        "unbroadcast": false
+    }"#;
+
+    #[test]
+    fn test_getmempoolentry_serde() {
+        for json in [MEMPOOLENTRY_V31, MEMPOOLENTRY_V32] {
+            let entry: GetMempoolEntryResult = serde_json::from_str(json).unwrap();
+            assert_eq!(entry.vsize, 110);
+            assert_eq!(entry.fees.base, Amount::from_sat(1500));
+            assert_eq!(
+                entry.depends[0],
+                Txid::from_str("288f733b35625e70b3717fab86ee1ad4c5df5fe5895ab1b52d06aa40003a1dfa").unwrap()
+            );
+        }
     }
 }
